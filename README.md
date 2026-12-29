@@ -66,7 +66,7 @@ Was it a bad signal? A stale data feed? A prompt injection that slipped past the
 | **Context manager** | `with tracer.step("name", **ctx) as step:` |
 | **Auto-save** | Appends each step to JSONL as it completes |
 | **Atomic writes** | JSON/Markdown via temp file + rename — no partial output |
-| **CLI viewer** | `ai-trace view`, `ai-trace tail`, `ai-trace stats` |
+| **CLI viewer** | `ai-trace view`, `ai-trace diff`, `ai-trace tail`, `ai-trace stats` |
 | **Error capture** | Full traceback captured on exception, step marked as error |
 | **Metadata** | Attach model name, version, run ID to the session |
 
@@ -120,12 +120,26 @@ ai-trace list
 # View a specific session
 ai-trace view trading_agent_20240301_143022.jsonl
 
+# Compare two local traces (JSONL or JSON snapshots)
+ai-trace diff baseline.jsonl candidate.jsonl
+
 # Live tail the latest trace
 ai-trace tail -n 20
 
 # Stats across all sessions
 ai-trace stats
 ```
+
+Diff matches steps by name and context, pairing repeated calls in order.
+It reports missing and extra steps, changes in outcome, error or logged fields,
+and duration changes in milliseconds (candidate minus baseline). For example:
+
+```text
+#2 -> #3 "route": logs changed, 10.00 -> 13.50 ms (+3.50 ms)
+```
+
+Step numbers start at 1. Timestamps such as `_t` in log entries are ignored.
+The output identifies which fields changed without printing the context or logs.
 
 Custom directory:
 ```bash

@@ -4,6 +4,7 @@ ai-trace CLI — view and tail trace files from the terminal.
 Commands:
     ai-trace list  [--dir traces]          List all trace sessions
     ai-trace view  <session>               Pretty-print a trace session
+    ai-trace diff  <before> <after>        Compare two local traces
     ai-trace tail  [--dir traces] [-n 20]  Live tail of the latest JSONL trace
     ai-trace stats [--dir traces]          Summary stats across all sessions
 """
@@ -11,9 +12,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -133,6 +136,78 @@ def _print_step(i: int, step: dict) -> None:
     print()
 
 
+def _diff_steps(path: Path) -> dict:
+    """Pair repeated steps by occurrence within each (name, input) group."""
+    counts = Counter()
+    indexed = {}
+    with path.open(encoding="utf-8") as f:
+        if path.suffix == ".jsonl":
+            steps = (json.loads(line) for line in f if line.strip())
+        else:
+            session = json.load(f)
+            if not isinstance(session, dict) or not isinstance(session.get("steps"), list):
+                raise ValueError("expected a session with a steps array")
+            steps = session["steps"]
+
+        for i, step in enumerate(steps, 1):
+            if not isinstance(step, dict) or not isinstance(step.get("name"), str):
+                raise ValueError(f"expected a named step at #{i}")
+            context = step.get("context", {})
+            logs = step.get("logs", [])
+            if not isinstance(context, dict) or not isinstance(logs, list):
+                raise ValueError(f"invalid context or logs at #{i}")
+            for entry in logs:
+                if not isinstance(entry, dict):
+                    raise ValueError(f"invalid log entry at #{i}")
+                entry.pop("_t", None)
+            step["logs"] = logs
+            duration = step.get("duration_ms")
+            if duration is not None and (type(duration) not in (int, float) or not math.isfinite(duration)):
+                raise ValueError(f"invalid duration at #{i}")
+            key = (step["name"], json.dumps(context, sort_keys=True))
+            counts[key] += 1
+            indexed[key, counts[key]] = (i, step)
+    return indexed
+
+
+def _changes(old: dict, new: dict) -> list:
+    changes = []
+    for field in ("outcome", "error", "logs"):
+        if json.dumps(old.get(field), sort_keys=True) != json.dumps(new.get(field), sort_keys=True):
+            changes.append(f"{field} changed")
+    a, b = old.get("duration_ms"), new.get("duration_ms")
+    if a != b:
+        if a is None or b is None:
+            changes.append("duration unavailable")
+        else:
+            changes.append(f"{a:.2f} -> {b:.2f} ms ({b - a:+.2f} ms)")
+    return changes
+
+
+def cmd_diff(args: argparse.Namespace) -> None:
+    def read(path):
+        try:
+            return _diff_steps(path)
+        except (OSError, ValueError, OverflowError) as exc:
+            print(f"Cannot read {path.name}: {exc}", file=sys.stderr)
+            sys.exit(1)
+
+    before, after = read(args.before), read(args.after)
+    differences = []
+    for key, (i, step) in before.items():
+        name = json.dumps(step["name"])
+        if key not in after:
+            differences.append(f"missing #{i} {name}")
+            continue
+        j, other = after.pop(key)
+        changes = _changes(step, other)
+        if changes:
+            differences.append(f"#{i} -> #{j} {name}: {', '.join(changes)}")
+    for j, step in after.values():
+        differences.append(f'extra #{j} {json.dumps(step["name"])}')
+    print("\n".join(differences) or "No differences")
+
+
 def cmd_tail(args: argparse.Namespace) -> None:
     d = Path(args.dir)
     if not d.exists():
@@ -245,6 +320,10 @@ def main() -> None:
     p_view = sub.add_parser("view", help="View a trace session")
     p_view.add_argument("session", help="Session ID, filename, or path")
 
+    p_diff = sub.add_parser("diff", help="Compare two local JSONL or JSON traces")
+    p_diff.add_argument("before", type=Path)
+    p_diff.add_argument("after", type=Path)
+
     p_tail = sub.add_parser("tail", help="Live tail the latest trace")
     p_tail.add_argument("-n", type=int, default=20, help="Lines to show before following")
 
@@ -256,6 +335,8 @@ def main() -> None:
         cmd_list(args)
     elif args.command == "view":
         cmd_view(args)
+    elif args.command == "diff":
+        cmd_diff(args)
     elif args.command == "tail":
         cmd_tail(args)
     elif args.command == "stats":

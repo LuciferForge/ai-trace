@@ -63,6 +63,60 @@ def test_view_json(tmp_path, capsys):
     assert "99" in out
 
 
+def test_diff_pairs_repeated_inputs_and_ignores_timestamps(tmp_path, capsys):
+    before = tmp_path / "before.jsonl"
+    after = tmp_path / "after.json"
+    first = {"name": "route", "context": {"id": 1, "tag": "internal"},
+             "logs": [{"result": "left", "_t": 1}], "duration_ms": 10}
+    other = {"name": "route", "context": {"id": 2}, "outcome": "ok"}
+    before.write_text("\n".join(map(json.dumps, [first, other, first, {"name": "cache"}])))
+    after.write_text(json.dumps({"steps": [
+        {"name": "prepare"},
+        dict(first, context={"tag": "internal", "id": 1}, logs=[{"_t": 5, "result": "left"}]),
+        dict(first, logs=[{"result": "right"}], duration_ms=13.5),
+        dict(other, outcome="error"),
+    ]}))
+
+    out, err = _run(["diff", str(before), str(after)], capsys)
+    assert not err
+    assert 'missing #4 "cache"' in out
+    assert 'extra #1 "prepare"' in out
+    assert '#3 -> #3 "route": logs changed, 10.00 -> 13.50 ms (+3.50 ms)' in out
+    assert '#2 -> #4 "route": outcome changed' in out
+    assert out.count("route") == 2
+    assert "internal" not in out
+    assert "right" not in out
+
+
+def test_diff_real_trace_and_snapshot_match(tmp_path, capsys):
+    trace = _make_trace(tmp_path)
+    snapshot = trace.save()
+    source = next(tmp_path.glob("*.jsonl"))
+    out, err = _run(["diff", str(source), str(snapshot)], capsys)
+    assert not err
+    assert "No differences" in out
+
+
+def test_diff_only_timing_changes_and_missing_duration(tmp_path, capsys):
+    before = tmp_path / "before.jsonl"
+    after = tmp_path / "after.jsonl"
+    before.write_text('{"name":"read","duration_ms":2}\n{"name":"save"}\n')
+    after.write_text('{"name":"read","duration_ms":0}\n{"name":"save","duration_ms":1}\n')
+    out, _ = _run(["diff", str(before), str(after)], capsys)
+    assert '"read": 2.00 -> 0.00 ms (-2.00 ms)' in out
+    assert '"save": duration unavailable' in out
+
+
+def test_diff_rejects_malformed_input(tmp_path, capsys, monkeypatch):
+    path = tmp_path / "bad.jsonl"
+    path.write_text('{"name":"one"}\ninvalid\n')
+    monkeypatch.setattr("sys.argv", ["ai-trace", "diff", str(path), str(path)])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    assert "bad.jsonl" in capsys.readouterr().err
+
+
 # ── stats ─────────────────────────────────────────────────────────────────────
 
 def test_stats(tmp_path, capsys):
